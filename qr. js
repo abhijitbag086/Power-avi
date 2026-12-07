@@ -1,0 +1,146 @@
+
+const { makeid } = require('./id');
+const QRCode = require('qrcode');
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const pino = require('pino');
+
+const {
+  default: POWER_AVI,
+  useMultiFileAuthState,
+  Browsers,
+  delay
+} = require('@whiskeysockets/baileys');
+
+const router = express.Router();
+const logger = pino({ level: 'silent' });
+
+const TEMP_DIR = path.join(__dirname, 'temp');
+
+if (!fs.existsSync(TEMP_DIR)) {
+  fs.mkdirSync(TEMP_DIR, { recursive: true });
+}
+
+function removeFile(filePath) {
+  if (fs.existsSync(filePath)) {
+    fs.rmSync(filePath, { recursive: true, force: true });
+  }
+}
+
+router.get('/', async (req, res) => {
+  const id = makeid();
+  const sessionDir = path.join(TEMP_DIR, id);
+  let socket;
+
+  try {
+    const { state, saveCreds } =
+      await useMultiFileAuthState(sessionDir);
+
+    socket = POWER_AVI({
+      auth: state,
+      printQRInTerminal: false,
+      logger,
+      browser: Browsers.macOS('Chrome')
+    });
+
+    socket.ev.on('creds.update', saveCreds);
+
+    socket.ev.on('connection.update', async (update) => {
+      const { connection, qr, lastDisconnect } = update;
+
+      if (qr && !res.headersSent) {
+        try {
+          const qrImage = await QRCode.toBuffer(qr);
+          res.setHeader('Content-Type', 'image/png');
+          res.end(qrImage);
+        } catch (error) {
+          console.error('QR generation error:', error);
+          if (!res.headersSent) {
+            res.status(500).json({
+              error: 'QR generation failed'
+            });
+          }
+        }
+      }
+
+      if (connection === 'open') {
+        try {
+          await delay(5000);
+
+          const credsPath = path.join(sessionDir, 'creds.json');
+          const data = fs.readFileSync(credsPath);
+          const b64data = Buffer.from(data).toString('base64');
+
+          const session = await socket.sendMessage(
+            socket.user.id,
+            { text: 'POWER-AVI~' + b64data }
+          );
+
+          const POWER_AVI_TEXT = `
+╭━━〔 ⚠ POWER AVI 〕━━╮
+┃
+┃ ✅ SESSION CONNECTED
+┃
+┃ 🤖 BOT : POWER AVI
+┃ 👑 OWNER : POWER AVI
+┃ ✨ CREATOR : ABHIJIT
+┃
+╰━━━━━━━━━━━━━━━━━━╯
+
+╭━━〔 SESSION DETAILS 〕━━╮
+┃ Your QR session connected.
+┃
+┃ SESSION PREFIX:
+┃ POWER-AVI~
+╰━━━━━━━━━━━━━━━━━━╯
+
+╭━━〔 OFFICIAL LINKS 〕━━╮
+┃ GitHub:
+┃ https://github.com/abhijitbag086/Power-abhi
+┃
+┃ YouTube:
+┃ https://youtube.com/@lucchaderpower
+╰━━━━━━━━━━━━━━━━━━╯
+
+⚠ Keep your SESSION_ID private.
+
+POWER AVI | CREATED BY ABHIJIT
+`;
+
+          await socket.sendMessage(
+            socket.user.id,
+            { text: POWER_AVI_TEXT },
+            { quoted: session }
+          );
+
+        } catch (error) {
+          console.error('POWER AVI QR session error:', error);
+        } finally {
+          await delay(1000);
+          socket.end(undefined);
+          removeFile(sessionDir);
+        }
+      }
+
+      if (connection === 'close') {
+        const status =
+          lastDisconnect?.error?.output?.statusCode;
+
+        console.log('POWER AVI QR connection closed:', status);
+      }
+    });
+
+  } catch (error) {
+    console.error('POWER AVI QR error:', error);
+    removeFile(sessionDir);
+
+    if (!res.headersSent) {
+      res.status(500).json({
+        error: 'POWER AVI QR service unavailable'
+      });
+    }
+  }
+});
+
+module.exports = router;
